@@ -1,5 +1,6 @@
 package ch.daniel.ledger.multicurrencyledger;
 
+import ch.daniel.ledger.MultiCurrencyLedgerApplication;
 import org.springframework.boot.SpringApplication;
 
 public class TestMultiCurrencyLedgerApplication {
