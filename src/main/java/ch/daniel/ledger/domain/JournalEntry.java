@@ -56,7 +56,7 @@ public class JournalEntry {
                         LedgerPosting::getCurrency,
                         Collectors.reducing(
                                 BigDecimal.ZERO,
-                                p->p.getDirection() ==PostingDirection.CREDIT ? p.getAmount() : p.getAmount().negate(),
+                                p -> p.getDirection() == PostingDirection.CREDIT ? p.getAmount() : p.getAmount().negate(),
                                 BigDecimal::add
                         )
                 ));

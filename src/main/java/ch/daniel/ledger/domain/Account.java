@@ -29,9 +29,7 @@ public class Account {
     @Column(name = "created_at", nullable = false, updatable = true)
     private Instant createdAt;
 
-    protected Account() {
-
-    }
+    protected Account() {}
 
     public Account(String ownerName, String currency, BigDecimal initialBalance) {
         if (ownerName == null ||ownerName.isBlank()) {
