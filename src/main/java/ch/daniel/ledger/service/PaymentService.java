@@ -4,6 +4,7 @@ import ch.daniel.ledger.domain.Account;
 import ch.daniel.ledger.domain.JournalEntry;
 import ch.daniel.ledger.repository.AccountRepository;
 import ch.daniel.ledger.repository.JournalEntryRepository;
+import org.apache.logging.log4j.message.Message;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -11,7 +12,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.UUID;
 
 @Service
@@ -59,9 +64,16 @@ public class PaymentService {
             throw new IllegalArgumentException("Idempotency-Key header is required");
         }
 
+        String requestHash = computeRequestHash(fromAccountId, toAccountId, amount);
+
         var existing = journalEntryRepository.findByIdempotencyKey(idempotencyKey);
         if (existing.isPresent()) {
-            return new TransferResult(existing.get().getId(), true);
+            JournalEntry entry = existing.get();
+            if(!entry.getRequestHash().equals(requestHash)){
+                throw new IdempotencyConflictException("Idempotency-Key '" + idempotencyKey + "' was already used with different request parameters");
+            }
+
+            return new TransferResult(entry.getId(), true);
         }
 
         String lockKey = "idem:lock:" + idempotencyKey;
@@ -73,9 +85,7 @@ public class PaymentService {
         try {
             for (int attempt = 1; attempt <= MAX_OPTIMISTIC_RETRIES; attempt++) {
                 try {
-                    System.out.println("test1");
-                    JournalEntry entry = transactionExecutor.executeTransfer(idempotencyKey, fromAccountId, toAccountId, amount, description);
-                    System.out.println("test2");
+                    JournalEntry entry = transactionExecutor.executeTransfer(idempotencyKey, requestHash, fromAccountId, toAccountId, amount, description);
                     return new TransferResult(entry.getId(), false);
                 } catch (ObjectOptimisticLockingFailureException ex) {
                     if (attempt == MAX_OPTIMISTIC_RETRIES) {
@@ -85,14 +95,29 @@ public class PaymentService {
                     /*
                     Fallback
                      */
-                    return journalEntryRepository.findByIdempotencyKey(idempotencyKey)
-                            .map(entry -> new TransferResult(entry.getId(), true))
+                    JournalEntry existingEntry = journalEntryRepository.findByIdempotencyKey(idempotencyKey)
                             .orElseThrow(() -> ex);
+
+                    if(!existingEntry.getRequestHash().equals(requestHash)) {
+                        throw new IdempotencyConflictException("Idempotency-Key '" + idempotencyKey + "' was already used with different request parameters");
+                    }
+                    return new TransferResult(existingEntry.getId(), true);
                 }
             }
             throw new IllegalStateException("Unreachable");
         } finally {
             redisTemplate.delete(lockKey);
+        }
+    }
+
+    private String computeRequestHash(UUID fromAccountId, UUID toAccountId, BigDecimal amount) {
+        String canonical = fromAccountId + ":" + toAccountId + ":" + amount.stripTrailingZeros().toPlainString();
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hashBytes = digest.digest(canonical.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hashBytes);
+        } catch(NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable", e);
         }
     }
 

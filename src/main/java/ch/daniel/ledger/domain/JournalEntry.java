@@ -17,6 +17,9 @@ public class JournalEntry {
     @Column(name = "idempotency_key", nullable = false, unique = true, length = 128)
     private String idempotencyKey;
 
+    @Column(name = "request_hash", nullable = false, length = 64)
+    private String requestHash;
+
     @Column(name = "description", nullable = false)
     private String description;
 
@@ -26,17 +29,22 @@ public class JournalEntry {
     @OneToMany(mappedBy = "journalEntry", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<LedgerPosting> postings = new ArrayList<>();
 
+
     protected JournalEntry() { }
 
-    public JournalEntry(String idempotencyKey, String description) {
+    public JournalEntry(String idempotencyKey, String requestHash, String description) {
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             throw new IllegalArgumentException("idempotencyKey must not be null or blank");
+        }
+        if (requestHash == null || requestHash.isBlank()) {
+            throw  new IllegalArgumentException("requestHash must not be null or blank");
         }
         if (description == null || description.isBlank()) {
             throw new IllegalArgumentException("description must not be null or blank");
         }
         this.id = UUID.randomUUID();
         this.idempotencyKey = idempotencyKey;
+        this.requestHash = requestHash;
         this.description = description;
         this.createdAt = Instant.now();
     }
@@ -70,6 +78,7 @@ public class JournalEntry {
 
     public UUID getId() { return id; }
     public String getIdempotencyKey() { return idempotencyKey; }
+    public String getRequestHash() { return  requestHash; }
     public String getDescription() { return description; }
     public Instant getCreatedAt() { return createdAt; }
     public List<LedgerPosting> getPostings() { return Collections.unmodifiableList(postings); }

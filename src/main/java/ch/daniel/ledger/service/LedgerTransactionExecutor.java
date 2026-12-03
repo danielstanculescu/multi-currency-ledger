@@ -44,14 +44,20 @@ public class LedgerTransactionExecutor {
     @Transactional
     public JournalEntry executeTransfer(
             String idempotencyKey,
+            String requestHash,
             UUID fromAccountId,
             UUID toAccountId,
             BigDecimal amount,
             String description
     ) {
+
         var existing = journalEntryRepository.findByIdempotencyKey(idempotencyKey);
-        if(existing.isPresent()) {
-            return existing.get();
+        if (existing.isPresent()) {
+            JournalEntry entry = existing.get();
+            if (!entry.getRequestHash().equals(requestHash)) {
+                throw new IdempotencyConflictException("Idempotency-Key '" + idempotencyKey + "' was already used with different request parameters");
+            }
+            return entry;
         }
 
         if(fromAccountId.equals(toAccountId)) {
@@ -63,7 +69,7 @@ public class LedgerTransactionExecutor {
         Account receiver = accountRepository.findById(toAccountId)
                 .orElseThrow(() -> new IllegalArgumentException("Destination account not found: " + toAccountId));
 
-        JournalEntry entry = new JournalEntry(idempotencyKey, description);
+        JournalEntry entry = new JournalEntry(idempotencyKey, requestHash, description);
 
         BigDecimal creditedAmount;
         if (sender.getCurrency().equals(receiver.getCurrency())) {
