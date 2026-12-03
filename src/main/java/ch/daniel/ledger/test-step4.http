@@ -1,0 +1,31 @@
+### 1. Create a CHF Sender Account
+POST http://localhost:8080/api/v1/accounts
+Content-Type: application/json
+
+{
+  "ownerName": "Alice Zurich",
+  "currency": "CHF",
+  "initialBalance": 1000.0000
+}
+
+### 2. Create a EUR Receiver Account
+POST http://localhost:8080/api/v1/accounts
+Content-Type: application/json
+
+{
+  "ownerName": "Bob Geneva",
+  "currency": "EUR",
+  "initialBalance": 500.0000
+}
+
+### 3. Execute Cross-Currency Payment (Copy the two returned UUIDs below)
+POST http://localhost:8080/api/v1/payments
+Content-Type: application/json
+Idempotency-Key: step4-outbox-test-001
+
+{
+  "fromAccountId": "80cfe0d8-35e3-49c1-98e0-a52e90d616c8",
+  "toAccountId": "9a55cf27-bc71-4239-8b3e-2cc4e94a6950",
+  "amount": 100.0000,
+  "description": "Step 4 Kafka Outbox verification"
+}
