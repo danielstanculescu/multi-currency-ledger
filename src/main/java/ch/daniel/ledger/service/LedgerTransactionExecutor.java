@@ -12,6 +12,7 @@ import ch.daniel.ledger.domain.PostingDirection;
 import ch.daniel.ledger.repository.AccountRepository;
 import ch.daniel.ledger.repository.JournalEntryRepository;
 import ch.daniel.ledger.repository.OutboxEventRepository;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,6 +23,7 @@ import java.util.UUID;
 public class LedgerTransactionExecutor {
 
     private static final String FX_CLEARING_PREFIX = "FX_CLEARING";
+    private static final int FX_CLEARING_SHARDS = 16;
     private static final BigDecimal INITIAL_FX_LIQUIDITY = new BigDecimal("10000000.0000");
 
     private final AccountRepository accountRepository;
@@ -123,9 +125,19 @@ public class LedgerTransactionExecutor {
     }
 
     private Account getOrCreateFxClearingAccount(String currency) {
-        String ownerName = FX_CLEARING_PREFIX + currency;
+        int shard = java.util.concurrent.ThreadLocalRandom.current().nextInt(FX_CLEARING_SHARDS);
+        String ownerName = FX_CLEARING_PREFIX + currency + "_" + shard;
         return accountRepository.findByOwnerNameAndCurrency(ownerName, currency)
-                .orElseGet(() -> accountRepository.save(new Account(ownerName, currency, INITIAL_FX_LIQUIDITY)));
+                .orElseGet(() -> {
+                    try {
+                        return accountRepository.saveAndFlush(
+                                new Account(ownerName, currency, INITIAL_FX_LIQUIDITY)
+                        );
+                    } catch (DataIntegrityViolationException e) {
+                        return accountRepository.findByOwnerNameAndCurrency(ownerName, currency)
+                                .orElseThrow();
+                    }
+                });
     }
 
 

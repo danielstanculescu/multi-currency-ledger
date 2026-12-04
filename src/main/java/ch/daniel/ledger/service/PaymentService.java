@@ -22,7 +22,7 @@ import java.util.UUID;
 @Service
 public class PaymentService {
 
-    private static final int MAX_OPTIMISTIC_RETRIES = 3;
+    private static final int MAX_OPTIMISTIC_RETRIES = 8;
     private static final Duration LOCK_TTL = Duration.ofSeconds(10);
 
     private final AccountRepository accountRepository;
@@ -90,6 +90,12 @@ public class PaymentService {
                 } catch (ObjectOptimisticLockingFailureException ex) {
                     if (attempt == MAX_OPTIMISTIC_RETRIES) {
                         throw new IllegalStateException("Concurrent modification conflict after " + MAX_OPTIMISTIC_RETRIES + " retries", ex);
+                    }
+                    try {
+                        Thread.sleep(java.util.concurrent.ThreadLocalRandom.current().nextInt(5, 25));
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Interrupted during optimistic lock retry", ie);
                     }
                 } catch (DataIntegrityViolationException ex) {
                     /*
