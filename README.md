@@ -1,6 +1,6 @@
 # Multi-Currency Payment & Double-Entry Ledger Service
 
-![Java 21 CI](https://github.com)
+[![Java 21 CI (Testcontainers)](https://github.com/danielstanculescu/multi-currency-ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/danielstanculescu/multi-currency-ledger/actions/workflows/ci.yml)
 
 A fault-tolerant, auditable **Multi-Currency Payment & Double-Entry Accounting Ledger** built with **Java 21 (Virtual Threads)**, **Spring Boot 4.2**, **PostgreSQL**, **Redis**, and **Apache Kafka**. Engineered to guarantee zero lost funds, strict double-entry balance invariants, safe request retries, and high throughput under concurrent contention.
 
