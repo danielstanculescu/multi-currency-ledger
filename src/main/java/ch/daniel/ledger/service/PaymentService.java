@@ -17,6 +17,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -43,14 +44,27 @@ public class PaymentService {
     }
 
     @Transactional
-    public Account createAccount(String ownerName, String currency, BigDecimal initialBalance) {
-        return accountRepository.save(new Account(ownerName, currency, initialBalance));
+    public Account createAccount(String ownerSubject, String ownerName, String currency, BigDecimal initialBalance) {
+        return accountRepository.save(new Account(ownerSubject, ownerName, currency, initialBalance));
     }
 
     @Transactional(readOnly = true)
     public Account getAccount(UUID accountId) {
         return accountRepository.findById(accountId)
                 .orElseThrow(() -> new IllegalArgumentException("Account not found: " + accountId));
+    }
+
+    @Transactional(readOnly = true)
+    public List<Account> getAccountsForUser(String ownerSubject, boolean isAdmin) {
+        if (isAdmin) {
+            return accountRepository.findAll();
+        }
+        return accountRepository.findByOwnerSubject(ownerSubject);
+    }
+
+    @Transactional(readOnly = true)
+    public List<JournalEntry> getAllJournalEntries() {
+        return journalEntryRepository.findAllByOrderByCreatedAtDesc();
     }
 
     public TransferResult transfer(

@@ -13,6 +13,9 @@ public class Account {
     @Id
     private UUID id;
 
+    @Column(name = "owner_subject", nullable = false, length = 128)
+    private String ownerSubject;
+
     @Column(name = "owner_name", nullable = false, length = 120)
     private String ownerName;
 
@@ -32,6 +35,13 @@ public class Account {
     protected Account() {}
 
     public Account(String ownerName, String currency, BigDecimal initialBalance) {
+        this("SYSTEM", ownerName, currency, initialBalance);
+    }
+
+    public Account(String ownerSubject, String ownerName, String currency, BigDecimal initialBalance) {
+        if (ownerSubject == null ||ownerSubject.isBlank()) {
+            throw new IllegalArgumentException("ownerSubject must not be null or blank");
+        }
         if (ownerName == null ||ownerName.isBlank()) {
             throw new IllegalArgumentException("ownerName must not be null or blank");
         }
@@ -42,6 +52,7 @@ public class Account {
             throw new IllegalArgumentException("initialBalance must be non-negative");
         }
         this.id = UUID.randomUUID();
+        this.ownerSubject = ownerSubject;
         this.ownerName = ownerName;
         this.currency =  currency.toUpperCase();
         this.balance = initialBalance;
@@ -68,6 +79,7 @@ public class Account {
     }
 
     public UUID getId() { return id; }
+    public String getOwnerSubject() { return ownerSubject; }
     public String getOwnerName() { return ownerName; }
     public String getCurrency() { return currency; }
     public BigDecimal getBalance() { return balance; }

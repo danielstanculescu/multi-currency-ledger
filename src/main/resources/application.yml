@@ -8,6 +8,8 @@ spring:
     url: jdbc:postgresql://localhost:5432/ledger_db
     username: ledger_user
     password: ledger_pass
+    hikari:
+      connection-timeout: 3000
   jpa:
     hibernate:
       ddl-auto: validate
@@ -33,3 +35,6 @@ spring:
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       properties:
         spring.json.trusted.packages: "ch.daniel.ledger.*"
+ledger:
+  security:
+    enabled: false
