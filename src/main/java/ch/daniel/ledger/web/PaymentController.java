@@ -109,8 +109,12 @@ public class PaymentController {
     }
 
     @GetMapping("/journal-entries")
-    @PreAuthorize("!@environment.getProperty('ledger.security.enabled', Boolean, false) or hasRole('ADMIN')")
     public List<JournalEntryResponse> listAllOperations() {
+        Jwt jwt = currentJwt();
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (jwt != null && !hasAdminRole(authentication)) {
+            throw new AccessDeniedException("Admin role required to view global journal entries");
+        }
         return paymentService.getAllJournalEntries().stream()
                 .map(JournalEntryResponse::from)
                 .toList();
