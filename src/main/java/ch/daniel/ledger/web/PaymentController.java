@@ -3,6 +3,7 @@ package ch.daniel.ledger.web;
 import ch.daniel.ledger.domain.Account;
 import ch.daniel.ledger.domain.JournalEntry;
 import ch.daniel.ledger.domain.LedgerPosting;
+import ch.daniel.ledger.service.FxRateService;
 import ch.daniel.ledger.service.PaymentService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
@@ -12,7 +13,6 @@ import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -28,9 +28,11 @@ import java.util.UUID;
 public class PaymentController {
 
     private final PaymentService paymentService;
+    private final FxRateService fxRateService;
 
-    public PaymentController(PaymentService paymentService) {
+    public PaymentController(PaymentService paymentService, FxRateService fxRateService) {
         this.paymentService = paymentService;
+        this.fxRateService = fxRateService;
     }
 
     @PostMapping("/accounts")
@@ -119,6 +121,31 @@ public class PaymentController {
                 .map(JournalEntryResponse::from)
                 .toList();
     }
+
+    @GetMapping("/fx/quote")
+    public FxQuoteResponse getFxQuote(
+            @RequestParam String from,
+            @RequestParam String to,
+            @RequestParam @DecimalMin("0.0001") BigDecimal amount
+    ) {
+        BigDecimal rate = fxRateService.getRate(from, to);
+        BigDecimal convertedAmount = fxRateService.convert(amount, from, to);
+        return new FxQuoteResponse(
+                from.toUpperCase(),
+                to.toUpperCase(),
+                rate,
+                amount,
+                convertedAmount
+        );
+    }
+
+    public record FxQuoteResponse(
+            String fromCurrency,
+            String toCurrency,
+            BigDecimal rate,
+            BigDecimal sourceAmount,
+            BigDecimal convertedAmount
+    ) {}
 
     private boolean hasAdminRole(Authentication authentication) {
         if (authentication == null) {
