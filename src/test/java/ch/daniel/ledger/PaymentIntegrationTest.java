@@ -3,10 +3,10 @@ package ch.daniel.ledger;
 import ch.daniel.ledger.messaging.OutboxPublisher;
 import ch.daniel.ledger.messaging.PaymentAuditConsumer;
 import ch.daniel.ledger.repository.AccountRepository;
-import ch.daniel.ledger.web.PaymentController.AccountResponse;
-import ch.daniel.ledger.web.PaymentController.CreateAccountRequest;
-import ch.daniel.ledger.web.PaymentController.PaymentRequest;
-import ch.daniel.ledger.web.PaymentController.PaymentResponse;
+import ch.daniel.ledger.web.dto.AccountDtos.AccountResponse;
+import ch.daniel.ledger.web.dto.AccountDtos.CreateAccountRequest;
+import ch.daniel.ledger.web.dto.PaymentDtos.PaymentRequest;
+import ch.daniel.ledger.web.dto.PaymentDtos.PaymentResponse;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -131,7 +131,7 @@ class PaymentIntegrationTest {
         assertThat(accountRepository.findById(aliceChf.id()).orElseThrow().getBalance())
                 .isEqualByComparingTo("900.0000");
         assertThat(accountRepository.findById(bobEur.id()).orElseThrow().getBalance())
-                .isEqualByComparingTo("608.7200");
+                .isEqualByComparingTo("606.5000");
 
 
         // check OutboxPublisher delivered event to Kafka consumer asynchronously

@@ -31,6 +31,7 @@
         <tomcat.version>11.0.29</tomcat.version>
         <postgresql.version>42.7.15</postgresql.version>
         <commons-codec.version>1.23.0</commons-codec.version>
+        <hibernate.version>7.4.17.Final</hibernate.version>
     </properties>
     <dependencies>
         <dependency>
@@ -169,6 +170,13 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <forkedProcessExitTimeoutInSeconds>5</forkedProcessExitTimeoutInSeconds>
+                </configuration>
             </plugin>
         </plugins>
     </build>

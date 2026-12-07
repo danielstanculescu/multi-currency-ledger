@@ -1,38 +1,33 @@
 package ch.daniel.ledger.service;
 
+import ch.daniel.ledger.domain.FxRate;
+import ch.daniel.ledger.repository.FxRateRepository;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
-import java.util.Map;
+import java.util.List;
 
-/*
-    Checks Redis first for live/cached FX rates (with a 60-second TTL)
-    and falls back to base rates (example: CHF, EUR),
-    computing amounts using RoundingMode.HALF_EVEN
- */
+/**
+* PostgreSQL fx_rates is the authoritative System of Record and Redis serves as a write-through hot cache
+*/
 @Service
 public class FxRateService {
 
-    private static final Duration CACHE_TTL = Duration.ofSeconds(60);
+    private static final Duration CACHE_TTL = Duration.ofMinutes(15);
 
-    private static final Map<String, BigDecimal> BASE_RATES = Map.of(
-            "CHF_EUR", new BigDecimal("1.0872"),
-            "EUR_CHF", new BigDecimal("0.9197"),
-            "CHF_USD", new BigDecimal("1.1768"),
-            "USD_CHF", new BigDecimal("0.8498"),
-            "EUR_USD", new BigDecimal("1.0821"),
-            "USD_EUR", new BigDecimal("0.9241")
-    );
-
+    private final FxRateRepository fxRateRepository;
     private final StringRedisTemplate redisTemplate;
 
-    public FxRateService(StringRedisTemplate redisTemplate) {
+    public FxRateService(FxRateRepository fxRateRepository, StringRedisTemplate redisTemplate) {
+        this.fxRateRepository = fxRateRepository;
         this.redisTemplate = redisTemplate;
     }
 
+    @Transactional(readOnly = true)
     public BigDecimal getRate(String fromCurrency, String toCurrency) {
         String from = fromCurrency.toUpperCase();
         String to = toCurrency.toUpperCase();
@@ -49,17 +44,32 @@ public class FxRateService {
             return new BigDecimal(cached);
         }
 
-        BigDecimal rate = BASE_RATES.get(pair);
-        if (rate == null) {
-            throw new IllegalArgumentException("Unsupported currency pair: " + from + " -> " + to);
-        }
+        FxRate latest = fxRateRepository.findFirstByCurrencyPairOrderByCreatedAtDesc(pair)
+                .orElseThrow(() -> new IllegalArgumentException("Unsupported currency pair: " + from + " -> " + to));
 
-        redisTemplate.opsForValue().set(cacheKey, rate.toPlainString(), CACHE_TTL);
-        return rate;
+        BigDecimal effectiveRate = latest.getEffectiveRate();
+        redisTemplate.opsForValue().set(cacheKey, effectiveRate.toPlainString(), CACHE_TTL);
+        return effectiveRate;
     }
 
+    @Transactional(readOnly = true)
     public BigDecimal convert(BigDecimal amount, String fromCurrency, String toCurrency) {
         BigDecimal rate = getRate(fromCurrency, toCurrency);
         return amount.multiply(rate).setScale(4, RoundingMode.HALF_EVEN);
+    }
+
+    @Transactional(readOnly = true)
+    public List<FxRate> getAllLatestRates() {
+        return fxRateRepository.findAllLatestRates();
+    }
+
+    @Transactional
+    public FxRate publishRate(String currencyPair, BigDecimal midRate, int spreadBps, String updatedBy) {
+        String normalizedPair = currencyPair.toUpperCase();
+        FxRate saved = fxRateRepository.save(new FxRate(normalizedPair, midRate, spreadBps, updatedBy));
+
+        String cacheKey="fx:rate:" + normalizedPair;
+        redisTemplate.opsForValue().set(cacheKey, saved.getEffectiveRate().toPlainString(), CACHE_TTL);
+        return saved;
     }
 }

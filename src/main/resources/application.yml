@@ -35,6 +35,12 @@ spring:
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       properties:
         spring.json.trusted.packages: "ch.daniel.ledger.*"
+  lifecycle:
+    timeout-per-shutdown-phase: 2s
+  task:
+    scheduling:
+      shutdown:
+        await-termination: false
 ledger:
   security:
     enabled: false

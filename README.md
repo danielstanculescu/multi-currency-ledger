@@ -2,19 +2,21 @@
 
 [![Java 21 CI (Testcontainers)](https://github.com/danielstanculescu/multi-currency-ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/danielstanculescu/multi-currency-ledger/actions/workflows/ci.yml)
 
-A fault-tolerant, auditable **Multi-Currency Payment & Double-Entry Accounting Ledger** built with **Java 21 (Virtual Threads)**, **Spring Boot 4.2**, **PostgreSQL**, **Redis**, and **Apache Kafka**. Engineered to guarantee zero lost funds, strict double-entry balance invariants, safe request retries, and high throughput under concurrent contention.
+A fault-tolerant, auditable **Multi-Currency Payment & Double-Entry Accounting Ledger** built with **Java 21 (Virtual Threads)**, **Spring Boot 4.2**, **PostgreSQL**, **Redis**, and **Apache Kafka**. Engineered for zero lost funds, strict double-entry balance invariants, institutional FX rate governance, and high throughput under concurrent contention.
+
+*(Looking for the OAuth 2.1 BFF Gateway and React Treasury Portal? See [multi-currency-ledger-ui](https://github.com/danielstanculescu/multi-currency-ledger-ui).)*
 
 ---
 
 ## Architecture & Data Flow
 
 ```text
-Client (REST + Idempotency-Key)
+Spring Cloud Gateway BFF / REST Client (Bearer JWT + Idempotency-Key)
        │
        ▼
-Spring Boot 4.2 API (Java 21 Virtual Threads)
-       ├──▶ Redis (SETNX Idempotency Lock, FX Rate Cache & Consumer Dedup)
-       ├──▶ PostgreSQL (Double-Entry Ledger, @Version Optimistic Locking, Sharded FX Clearing & Outbox)
+Spring Boot 4.2 API (Java 21 Virtual Threads — Modular Domain Controllers)
+       ├──▶ Redis (SETNX Idempotency Lock, Write-Through FX Rate Cache & Consumer Dedup)
+       ├──▶ PostgreSQL (Double-Entry Ledger, @Version Locking, Sharded FX Clearing, FX Audit & Outbox)
        └──▶ Apache Kafka (Transactional Outbox Publisher ──▶ Idempotent Consumer + DLT)
 ```
 
@@ -22,12 +24,16 @@ Spring Boot 4.2 API (Java 21 Virtual Threads)
 
 ## Core Financial Engineering Guarantees
 
-* **Strict Double-Entry Bookkeeping:** Every payment or FX conversion creates an immutable `JournalEntry` backed by balanced `DEBIT` and `CREDIT` `LedgerPosting` rows (`sum(DEBIT) == sum(CREDIT)` per currency). Cross-currency transfers (`CHF <-> EUR <-> USD`) settle cleanly through sharded internal FX Liquidity Clearing accounts using Banker's Rounding (`RoundingMode.HALF_EVEN`).
+* **Strict Double-Entry Bookkeeping:** Every payment or FX conversion creates an immutable `JournalEntry` backed by balanced `DEBIT` and `CREDIT` `LedgerPosting` rows (`sum(DEBIT) == sum(CREDIT)` per currency). Cross-currency transfers (`CHF <-> EUR <-> USD`) settle through sharded internal FX Liquidity Clearing accounts using Banker's Rounding (`RoundingMode.HALF_EVEN`).
+* **Auditable Treasury FX Pricing & Write-Through Redis Cache (`V5`):**
+  * Stores immutable rate versions in PostgreSQL (`fx_rates`) capturing `mid_rate`, bank `spread_bps` (basis points), `effective_rate`, `updated_by`, and `created_at` for FINMA/regulatory auditability.
+  * Exposes `GET /api/v1/fx/quote` as the single source of truth for UI conversion previews and `POST /api/v1/admin/fx-rates` (`ROLE_ADMIN`) to publish live rate updates via a **write-through Redis cache** with zero server restarts.
 * **Two-Layer Idempotency + SHA-256 Payload Fingerprinting:**
-    * Acquires an atomic Redis `SETNX` lock to block simultaneous duplicate execution, backed by a PostgreSQL `UNIQUE` constraint on `idempotency_key`.
-    * Stores a canonical **SHA-256 request fingerprint** (`fromAccountId:toAccountId:amount`). Identical retries safely replay the original receipt (`200 OK`), while conflicting payloads reusing the same key fail fast with `422 Unprocessable Content`.
-* **Optimistic Locking (`@Version`) & Account Sharding:** Protects concurrent account debits against race conditions with jittered exponential backoff retries, while sharding hot internal FX clearing liquidity accounts across **16 independent buckets** (`FX_CLEARING_<CCY>_0..15`) to eliminate single-row database contention.
-* **Transactional Outbox & Dead-Letter Queue (DLQ):** Persists `OutboxEvent` rows inside the same ACID database transaction as the ledger postings before publishing to Kafka (`acks=all`, `enable.idempotence=true`). Downstream consumers deduplicate via Redis and route poison pills to `.DLT` after non-blocking retries.
+  * Acquires an atomic Redis `SETNX` lock backed by a PostgreSQL `UNIQUE` constraint on `idempotency_key`.
+  * Stores a canonical **SHA-256 request fingerprint** (`fromAccountId:toAccountId:amount`). Identical retries replay the original receipt (`200 OK`), while tampered payloads reusing the same key fail fast with `422 Unprocessable Content`.
+* **Optimistic Locking (`@Version`) & Account Sharding (`V3`):** Protects concurrent account debits with jittered backoff retries, while sharding hot internal FX clearing liquidity accounts across **16 independent buckets** (`FX_CLEARING_<CCY>_0..15`) to eliminate single-row database contention.
+* **Transactional Outbox & Dead-Letter Queue (DLQ):** Persists `OutboxEvent` rows inside the same ACID database transaction as the ledger postings before publishing to Kafka (`acks=all`, `enable.idempotence=true`). Consumers deduplicate via Redis and route poison pills to `.DLT` after non-blocking retries.
+* **Profile-Guarded OAuth2 Resource Server & RBAC (`V4`):** Enforces Keycloak JWT authentication and role-based data isolation (`ROLE_ADMIN` global view vs. `ROLE_USER` account ownership via `owner_subject`) when activated with `--spring.profiles.active=secured`.
 
 ---
 
@@ -46,10 +52,10 @@ Benchmarked locally against Dockerized PostgreSQL 16, Redis 7, and Kafka 3.8 und
 ## Tech Stack
 
 * **Language & Runtime:** Java 21 LTS (Virtual Threads enabled), Spring Boot 4.2.0
-* **Persistence:** PostgreSQL 16, Spring Data JPA / Hibernate 7, Flyway Migrations (`V1`, `V2`, `V3`)
-* **Caching & Coordination:** Redis 7 (`StringRedisTemplate`)
+* **Persistence:** PostgreSQL 16, Spring Data JPA / Hibernate 7, Flyway Migrations (`V1`–`V5`)
+* **Caching & Coordination:** Redis 7 (`StringRedisTemplate` write-through & cache-aside)
 * **Event Streaming:** Apache Kafka 3.8 (KRaft mode), Spring Kafka `@RetryableTopic` + `@DltHandler`
-* **Testing & Load Verification:** JUnit 5, AssertJ, Awaitility, Testcontainers (`RestTestClient`, PostgreSQL, Redis, Kafka), k6
+* **Security & Testing:** Spring Security OAuth2 Resource Server, JUnit 5, AssertJ, Awaitility, Testcontainers (`RestTestClient`), k6
 
 ---
 
@@ -58,13 +64,13 @@ Benchmarked locally against Dockerized PostgreSQL 16, Redis 7, and Kafka 3.8 und
 ### 1. Run Automated Integration Tests (Testcontainers)
 Requires Docker running locally—Testcontainers automatically provisions isolated PostgreSQL, Redis, and Kafka containers:
 ```bash
-mvn verify
+./mvnw verify
 ```
 
-### 2. Run the Service Locally via Docker Compose
+### 2. Run the Service Locally (Standalone or Secured Behind Gateway)
 ```bash
 docker compose up -d
-mvn spring-boot:run
+./mvnw spring-boot:run -Dspring-boot.run.profiles=secured
 ```
 
 ### 3. Execute the k6 Load Test
