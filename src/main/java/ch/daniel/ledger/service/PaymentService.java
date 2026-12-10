@@ -1,7 +1,9 @@
 package ch.daniel.ledger.service;
 
+import ch.daniel.ledger.concurrency.SettlementBulkhead;
 import ch.daniel.ledger.domain.Account;
 import ch.daniel.ledger.domain.JournalEntry;
+import ch.daniel.ledger.domain.SettlementOutcome;
 import ch.daniel.ledger.repository.AccountRepository;
 import ch.daniel.ledger.repository.JournalEntryRepository;
 import org.apache.logging.log4j.message.Message;
@@ -18,7 +20,9 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 @Service
 public class PaymentService {
@@ -30,17 +34,20 @@ public class PaymentService {
     private final JournalEntryRepository journalEntryRepository;
     private final LedgerTransactionExecutor transactionExecutor;
     private final StringRedisTemplate redisTemplate;
+    private final SettlementBulkhead settlementBulkhead;
 
     public PaymentService(
             AccountRepository accountRepository,
             JournalEntryRepository journalEntryRepository,
             LedgerTransactionExecutor transactionExecutor,
-            StringRedisTemplate redisTemplate
+            StringRedisTemplate redisTemplate,
+            SettlementBulkhead settlementBulkhead
     ) {
         this.accountRepository = accountRepository;
         this.journalEntryRepository = journalEntryRepository;
         this.transactionExecutor = transactionExecutor;
         this.redisTemplate = redisTemplate;
+        this.settlementBulkhead = settlementBulkhead;
     }
 
     @Transactional
@@ -67,7 +74,7 @@ public class PaymentService {
         return journalEntryRepository.findAllByOrderByCreatedAtDesc();
     }
 
-    public TransferResult transfer(
+    public SettlementOutcome transfer(
             String idempotencyKey,
             UUID fromAccountId,
             UUID toAccountId,
@@ -78,16 +85,35 @@ public class PaymentService {
             throw new IllegalArgumentException("Idempotency-Key header is required");
         }
 
+        if (fromAccountId.equals(toAccountId)) {
+            return new SettlementOutcome.Rejected("Source and destination accounts must differ");
+        }
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+            return new SettlementOutcome.Rejected("Transfer amount must be positive");
+        }
+
+        return settlementBulkhead.execute(() ->
+                executeTransferWithIdempotency(idempotencyKey, fromAccountId, toAccountId, amount, description)
+        );
+    }
+
+    private SettlementOutcome executeTransferWithIdempotency(
+            String idempotencyKey,
+            UUID fromAccountId,
+            UUID toAccountId,
+            BigDecimal amount,
+            String description
+    ) {
         String requestHash = computeRequestHash(fromAccountId, toAccountId, amount);
 
-        var existing = journalEntryRepository.findByIdempotencyKey(idempotencyKey);
+        Optional<JournalEntry> existing = journalEntryRepository.findByIdempotencyKey(idempotencyKey);
         if (existing.isPresent()) {
             JournalEntry entry = existing.get();
             if(!entry.getRequestHash().equals(requestHash)){
                 throw new IdempotencyConflictException("Idempotency-Key '" + idempotencyKey + "' was already used with different request parameters");
             }
 
-            return new TransferResult(entry.getId(), true);
+            return new SettlementOutcome.Replayed(entry.getId());
         }
 
         String lockKey = "idem:lock:" + idempotencyKey;
@@ -99,14 +125,20 @@ public class PaymentService {
         try {
             for (int attempt = 1; attempt <= MAX_OPTIMISTIC_RETRIES; attempt++) {
                 try {
-                    JournalEntry entry = transactionExecutor.executeTransfer(idempotencyKey, requestHash, fromAccountId, toAccountId, amount, description);
-                    return new TransferResult(entry.getId(), false);
+                    return transactionExecutor.executeTransfer(
+                            idempotencyKey,
+                            requestHash,
+                            fromAccountId,
+                            toAccountId,
+                            amount,
+                            description
+                    );
                 } catch (ObjectOptimisticLockingFailureException ex) {
                     if (attempt == MAX_OPTIMISTIC_RETRIES) {
-                        throw new IllegalStateException("Concurrent modification conflict after " + MAX_OPTIMISTIC_RETRIES + " retries", ex);
+                        return new SettlementOutcome.Rejected("High account contention - retry exhausted");
                     }
                     try {
-                        Thread.sleep(java.util.concurrent.ThreadLocalRandom.current().nextInt(5, 25));
+                        Thread.sleep(ThreadLocalRandom.current().nextInt(5, 25));
                     } catch (InterruptedException ie) {
                         Thread.currentThread().interrupt();
                         throw new IllegalStateException("Interrupted during optimistic lock retry", ie);
@@ -121,10 +153,10 @@ public class PaymentService {
                     if(!existingEntry.getRequestHash().equals(requestHash)) {
                         throw new IdempotencyConflictException("Idempotency-Key '" + idempotencyKey + "' was already used with different request parameters");
                     }
-                    return new TransferResult(existingEntry.getId(), true);
+                    return new SettlementOutcome.Replayed(existingEntry.getId());
                 }
             }
-            throw new IllegalStateException("Unreachable");
+            return new SettlementOutcome.Rejected("Settlement did not complete");
         } finally {
             redisTemplate.delete(lockKey);
         }

@@ -1,6 +1,7 @@
 package ch.daniel.ledger.web;
 
 import ch.daniel.ledger.domain.Account;
+import ch.daniel.ledger.domain.SettlementOutcome;
 import ch.daniel.ledger.service.PaymentService;
 import ch.daniel.ledger.web.dto.PaymentDtos.PaymentRequest;
 import ch.daniel.ledger.web.dto.PaymentDtos.PaymentResponse;
@@ -35,7 +36,8 @@ public class PaymentController {
                 throw new AccessDeniedException("You can only initiate transfers from your own accounts");
             }
         }
-        PaymentService.TransferResult result = paymentService.transfer(
+
+        SettlementOutcome outcome = paymentService.transfer(
                 idempotencyKey,
                 request.fromAccountId(),
                 request.toAccountId(),
@@ -43,11 +45,15 @@ public class PaymentController {
                 request.description()
         );
 
-        HttpStatus status = result.replayed() ? HttpStatus.OK : HttpStatus.CREATED;
-        return ResponseEntity.status(status).body(new PaymentResponse(
-                result.journalEntryId(),
-                idempotencyKey,
-                result.replayed() ? "REPLAYED" : "SETTLED"
-        ));
+        return switch (outcome) {
+            case SettlementOutcome.Settled s -> ResponseEntity
+                    .status(HttpStatus.CREATED)
+                    .body(new PaymentResponse(s.journalEntryId(), idempotencyKey, "SETTLED"));
+            case SettlementOutcome.Replayed r -> ResponseEntity
+                    .ok(new PaymentResponse(r.journalEntryId(), idempotencyKey, "REPLAYED"));
+            case SettlementOutcome.Rejected rej -> ResponseEntity
+                    .status(HttpStatus.CONFLICT)
+                    .body(new PaymentResponse(null, idempotencyKey, "REJECTED: " + rej.reason()));
+        };
     }
 }

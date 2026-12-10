@@ -5,15 +5,13 @@ package ch.daniel.ledger.service;
     (separate the retry loop PaymentService from the @Transactional unit of work (this class)
  */
 
-import ch.daniel.ledger.domain.Account;
-import ch.daniel.ledger.domain.JournalEntry;
-import ch.daniel.ledger.domain.OutboxEvent;
-import ch.daniel.ledger.domain.PostingDirection;
+import ch.daniel.ledger.domain.*;
 import ch.daniel.ledger.repository.AccountRepository;
 import ch.daniel.ledger.repository.JournalEntryRepository;
 import ch.daniel.ledger.repository.OutboxEventRepository;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -44,7 +42,7 @@ public class LedgerTransactionExecutor {
     }
 
     @Transactional
-    public JournalEntry executeTransfer(
+    public SettlementOutcome executeTransfer(
             String idempotencyKey,
             String requestHash,
             UUID fromAccountId,
@@ -59,7 +57,7 @@ public class LedgerTransactionExecutor {
             if (!entry.getRequestHash().equals(requestHash)) {
                 throw new IdempotencyConflictException("Idempotency-Key '" + idempotencyKey + "' was already used with different request parameters");
             }
-            return entry;
+            return new SettlementOutcome.Replayed(entry.getId());
         }
 
         if(fromAccountId.equals(toAccountId)) {
@@ -70,6 +68,10 @@ public class LedgerTransactionExecutor {
                 .orElseThrow(() -> new IllegalArgumentException("Source account not found: " + fromAccountId));
         Account receiver = accountRepository.findById(toAccountId)
                 .orElseThrow(() -> new IllegalArgumentException("Destination account not found: " + toAccountId));
+
+        if (sender.getBalance().compareTo(amount) < 0) {
+            return new SettlementOutcome.Rejected("Insufficient funds on account " + fromAccountId);
+        }
 
         JournalEntry entry = new JournalEntry(idempotencyKey, requestHash, description);
 
@@ -121,7 +123,7 @@ public class LedgerTransactionExecutor {
                 payload
         ));
 
-        return savedEntry;
+        return new SettlementOutcome.Settled(savedEntry.getId(), amount, creditedAmount);
     }
 
     private Account getOrCreateFxClearingAccount(String currency) {

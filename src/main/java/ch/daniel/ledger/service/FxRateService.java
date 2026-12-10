@@ -1,5 +1,6 @@
 package ch.daniel.ledger.service;
 
+import ch.daniel.ledger.concurrency.StripedLockManager;
 import ch.daniel.ledger.domain.FxRate;
 import ch.daniel.ledger.repository.FxRateRepository;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -9,22 +10,39 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
-* PostgreSQL fx_rates is the authoritative System of Record and Redis serves as a write-through hot cache
+ * Rate lookups use a fast in-memory concurrentHashMap (10-second TTL) backed by Redis (15-minute TTL)
+ * PostgreSQL fx_rates is the authoritative System of Record and Redis serves as a write-through hot cache
 */
 @Service
 public class FxRateService {
 
-    private static final Duration CACHE_TTL = Duration.ofMinutes(15);
+    private static final Duration REDIS_TTL = Duration.ofMinutes(15);
+    private static final Duration L1_TTL = Duration.ofSeconds(10);
+
+    private record CachedRate(BigDecimal rate, Instant expiresAt) {
+        boolean isValid() {
+            return !Instant.now().isAfter(expiresAt);
+        }
+    }
 
     private final FxRateRepository fxRateRepository;
     private final StringRedisTemplate redisTemplate;
+    private final StripedLockManager stripedLockManager;
+    private final ConcurrentHashMap<String, CachedRate> localL1Cache = new ConcurrentHashMap<>();
 
-    public FxRateService(FxRateRepository fxRateRepository, StringRedisTemplate redisTemplate) {
+    public FxRateService(
+            FxRateRepository fxRateRepository,
+            StringRedisTemplate redisTemplate,
+            StripedLockManager stripedLockManager
+        ) {
         this.fxRateRepository = fxRateRepository;
         this.redisTemplate = redisTemplate;
+        this.stripedLockManager = stripedLockManager;
     }
 
     @Transactional(readOnly = true)
@@ -37,19 +55,34 @@ public class FxRateService {
         }
 
         String pair = from + "_" + to;
-        String cacheKey = "fx:rate:" + pair;
 
-        String cached = redisTemplate.opsForValue().get(cacheKey);
-        if (cached != null) {
-            return new BigDecimal(cached);
+        CachedRate l1 = localL1Cache.get(pair);
+        if(l1 != null && l1.isValid()) {
+            return l1.rate();
         }
 
-        FxRate latest = fxRateRepository.findFirstByCurrencyPairOrderByCreatedAtDesc(pair)
-                .orElseThrow(() -> new IllegalArgumentException("Unsupported currency pair: " + from + " -> " + to));
+        return stripedLockManager.executeWithLock("fx:" + pair, () -> {
+            CachedRate rechecked = localL1Cache.get(pair);
+            if(rechecked != null && rechecked.isValid()) {
+                return rechecked.rate();
+            }
 
-        BigDecimal effectiveRate = latest.getEffectiveRate();
-        redisTemplate.opsForValue().set(cacheKey, effectiveRate.toPlainString(), CACHE_TTL);
-        return effectiveRate;
+            String cacheKey = "fx:rate:" + pair;
+            String redisCached = redisTemplate.opsForValue().get(cacheKey);
+            if (redisCached != null) {
+                BigDecimal rate = new BigDecimal(redisCached);
+                localL1Cache.put(pair, new CachedRate(rate, Instant.now().plus(L1_TTL)));
+                return rate;
+            }
+
+            FxRate latest = fxRateRepository.findFirstByCurrencyPairOrderByCreatedAtDesc(pair)
+                    .orElseThrow(() -> new IllegalArgumentException("Unsupported currency pair: " + from + " -> " + to));
+
+            BigDecimal effectiveRate = latest.getEffectiveRate();
+            redisTemplate.opsForValue().set(cacheKey, effectiveRate.toPlainString(), REDIS_TTL);
+            localL1Cache.put(pair, new CachedRate(effectiveRate, Instant.now().plus(L1_TTL)));
+            return effectiveRate;
+        });
     }
 
     @Transactional(readOnly = true)
@@ -69,7 +102,8 @@ public class FxRateService {
         FxRate saved = fxRateRepository.save(new FxRate(normalizedPair, midRate, spreadBps, updatedBy));
 
         String cacheKey="fx:rate:" + normalizedPair;
-        redisTemplate.opsForValue().set(cacheKey, saved.getEffectiveRate().toPlainString(), CACHE_TTL);
+        redisTemplate.opsForValue().set(cacheKey, saved.getEffectiveRate().toPlainString(), REDIS_TTL);
+        localL1Cache.put(normalizedPair, new CachedRate(saved.getEffectiveRate(), Instant.now().plus(L1_TTL)));
         return saved;
     }
 }
