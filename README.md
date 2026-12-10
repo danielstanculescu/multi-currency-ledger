@@ -32,6 +32,9 @@ Spring Boot 4.2 API (Java 21 Virtual Threads — Modular Domain Controllers)
   * Acquires an atomic Redis `SETNX` lock backed by a PostgreSQL `UNIQUE` constraint on `idempotency_key`.
   * Stores a canonical **SHA-256 request fingerprint** (`fromAccountId:toAccountId:amount`). Identical retries replay the original receipt (`200 OK`), while tampered payloads reusing the same key fail fast with `422 Unprocessable Content`.
 * **Optimistic Locking (`@Version`) & Account Sharding (`V3`):** Protects concurrent account debits with jittered backoff retries, while sharding hot internal FX clearing liquidity accounts across **16 independent buckets** (`FX_CLEARING_<CCY>_0..15`) to eliminate single-row database contention.
+* **Modern Java 21 Concurrency & Immutability (`SettlementOutcome`, `SettlementBulkhead`, `StripedLockManager`):**
+  * Models settlement outcomes (`Settled`, `Replayed`, `Rejected`) using a Java 21 `sealed interface` and immutable `record`s enforced by exhaustive pattern-matching `switch` expressions.
+  * Protects database connection pools under traffic spikes via a fair `Semaphore` bulkhead (`SettlementBulkhead`) and eliminates cache stampedes on FX rate expiry using a `ConcurrentHashMap` L1 cache paired with per-pair `ReentrantLock` single-flight locking (`StripedLockManager`).
 * **Transactional Outbox & Dead-Letter Queue (DLQ):** Persists `OutboxEvent` rows inside the same ACID database transaction as the ledger postings before publishing to Kafka (`acks=all`, `enable.idempotence=true`). Consumers deduplicate via Redis and route poison pills to `.DLT` after non-blocking retries.
 * **Profile-Guarded OAuth2 Resource Server & RBAC (`V4`):** Enforces Keycloak JWT authentication and role-based data isolation (`ROLE_ADMIN` global view vs. `ROLE_USER` account ownership via `owner_subject`) when activated with `--spring.profiles.active=secured`.
 
